@@ -1,5 +1,3 @@
-# WebSocket V1 (Entrega 2)
-
 ## Tabla de Contenidos
 
 - [Arquitectura WebSocket](#-arquitectura-websocket)
