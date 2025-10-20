@@ -34,25 +34,98 @@ graph TB
     style H fill:#fff3e0
 ```
 
+### ¿Qué hace cada componente?
 
-### ¿Qué pasa en cada paso?
+**Frontend:**
+- **useWebSocket Hook**: Maneja la conexión WebSocket, recibe mensajes y controla el estado de conexión
+- **MessageList**: Muestra todos los mensajes del chat (históricos + nuevos)
+- **MessageInput**: Permite escribir y enviar mensajes nuevos
+- **JoinNotifications**: Muestra notificaciones cuando alguien se une al chat
+- **Connection Status**: Indica si estamos conectados, conectando o desconectados
 
-**1. Conexión inicial:**
-- **Chat Component**: Cuando el usuario entra al chat, inicializa el hook
-- **useWebSocket Hook**: Establece la conexión WebSocket con el servidor
-- **WebSocket Server**: Acepta la conexión y confirma que está abierta
-- **Hook**: Notifica al componente que ya está conectado
+**Backend:**
+- **WebSocket Server**: Escucha conexiones de clientes y mantiene las conexiones activas
+- **Connection Manager**: Gestiona quién está conectado a cada espacio de chat
+- **Message Broker**: Procesa los mensajes que llegan y decide a quién enviarlos
+- **Broadcast Service**: Envía mensajes a todos los usuarios conectados al mismo espacio
 
-**2. Envío de mensaje:**
-- **Chat Component**: Usuario escribe mensaje y lo envía
-- **Backend API**: Recibe el mensaje via HTTP POST
-- **WebSocket Server**: Procesa el mensaje y lo distribuye
-- **Hook**: Recibe el mensaje y actualiza la lista
+## 🧩 Explicación Detallada de Componentes
 
-**3. Desconexión:**
-- **Chat Component**: Usuario sale del chat, componente se desmonta
-- **Hook**: Detecta el desmontaje y cierra la conexión WebSocket
-- **WebSocket Server**: Confirma que la conexión se cerró
+### Frontend Components
+
+#### **MessageList**
+- **¿Qué es?**: Componente que muestra todos los mensajes del chat
+- **¿Qué hace?**: 
+  - Carga mensajes históricos desde la base de datos (HTTP)
+  - Muestra mensajes nuevos que llegan via WebSocket
+  - Maneja scroll automático a mensajes nuevos
+  - Permite cargar mensajes anteriores con paginación
+- **¿Cómo funciona?**: Combina dos fuentes de datos: mensajes guardados en BD + mensajes en tiempo real
+
+#### **JoinNotifications**
+- **¿Qué es?**: Sistema de notificaciones temporales
+- **¿Qué hace?**:
+  - Muestra cuando alguien se une al chat
+  - Aparece como una notificación flotante
+  - Se auto-elimina después de 3 segundos
+  - Evita mostrar la misma notificación múltiples veces
+- **¿Cómo funciona?**: Recibe eventos de "join" y los convierte en notificaciones visuales
+
+#### **Connection Status**
+- **¿Qué es?**: Estado de la conexión WebSocket
+- **¿Qué hace?**:
+  - Indica si estamos conectando, conectados o desconectados
+  - Permite mostrar indicadores visuales al usuario
+  - Facilita el manejo de errores de conexión
+- **Estados posibles**: `'connecting'` | `'connected'` | `'disconnected'`
+
+#### **MessageInput**
+- **¿Qué es?**: Campo de texto para escribir mensajes
+- **¿Qué hace?**:
+  - Permite escribir mensajes nuevos
+  - Envía mensajes via HTTP POST (no WebSocket)
+  - Valida que el mensaje no esté vacío
+  - Maneja estados de carga durante el envío
+- **¿Cómo funciona?**: HTTP POST → Backend procesa → WebSocket distribuye
+
+### Backend Components
+
+#### **WebSocket Server**
+- **¿Qué es?**: Servidor que maneja conexiones WebSocket
+- **¿Qué hace?**:
+  - Escucha conexiones entrantes de clientes
+  - Mantiene conexiones activas con cada cliente
+  - Recibe mensajes de los clientes conectados
+  - Envía mensajes a clientes específicos o grupos
+- **¿Cómo funciona?**: Mantiene un pool de conexiones activas por espacio de chat
+
+#### **Connection Manager**
+- **¿Qué es?**: Gestor de conexiones por espacio
+- **¿Qué hace?**:
+  - Registra qué usuarios están conectados a cada espacio
+  - Maneja cuando un usuario se conecta/desconecta
+  - Mantiene lista de usuarios activos por espacio
+  - Notifica cuando alguien se une o sale
+- **¿Cómo funciona?**: Mapa de `spaceId` → `lista de usuarios conectados`
+
+#### **Message Broker**
+- **¿Qué es?**: Procesador central de mensajes
+- **¿Qué hace?**:
+  - Recibe mensajes enviados por usuarios
+  - Valida y procesa el contenido del mensaje
+  - Decide a qué usuarios enviar el mensaje
+  - Maneja diferentes tipos de mensajes (chat, join, etc.)
+- **¿Cómo funciona?**: HTTP POST → Validación → Decisión de distribución
+
+#### **Broadcast Service**
+- **¿Qué es?**: Servicio de distribución de mensajes
+- **¿Qué hace?**:
+  - Envía mensajes a todos los usuarios conectados al mismo espacio
+  - Maneja la distribución en tiempo real
+  - Asegura que todos reciban el mensaje
+  - Maneja errores de envío
+- **¿Cómo funciona?**: Toma lista de usuarios conectados → Envía mensaje a cada uno
+
 
 ## Implementación Frontend
 
