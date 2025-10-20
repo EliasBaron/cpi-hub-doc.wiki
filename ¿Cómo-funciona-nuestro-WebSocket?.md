@@ -34,6 +34,26 @@ graph TB
     style H fill:#fff3e0
 ```
 
+
+### ¿Qué pasa en cada paso?
+
+**1. Conexión inicial:**
+- **Chat Component**: Cuando el usuario entra al chat, inicializa el hook
+- **useWebSocket Hook**: Establece la conexión WebSocket con el servidor
+- **WebSocket Server**: Acepta la conexión y confirma que está abierta
+- **Hook**: Notifica al componente que ya está conectado
+
+**2. Envío de mensaje:**
+- **Chat Component**: Usuario escribe mensaje y lo envía
+- **Backend API**: Recibe el mensaje via HTTP POST
+- **WebSocket Server**: Procesa el mensaje y lo distribuye
+- **Hook**: Recibe el mensaje y actualiza la lista
+
+**3. Desconexión:**
+- **Chat Component**: Usuario sale del chat, componente se desmonta
+- **Hook**: Detecta el desmontaje y cierra la conexión WebSocket
+- **WebSocket Server**: Confirma que la conexión se cerró
+
 ## Implementación Frontend
 
 ### Hook useWebSocket
