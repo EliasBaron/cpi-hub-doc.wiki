@@ -528,7 +528,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({ children }) => {
 2. Testing completo del sistema
 3. Documentación actualizada
 
-## ⚡ Consideraciones de Performance
+## Consideraciones de Performance
 
 ### **Backend**
 - **Memoria**: `O(n)` donde n = número de usuarios conectados
@@ -545,7 +545,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({ children }) => {
 - **Espacios**: No afecta el UserConnection Manager
 - **Mensajes**: Solo mensajes de chat activo
 
-## 🔧 Configuración de Desarrollo
+## Configuración de Desarrollo
 
 ### **Variables de Entorno**
 ```bash
