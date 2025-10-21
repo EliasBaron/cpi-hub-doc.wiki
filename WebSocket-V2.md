@@ -1,8 +1,6 @@
-# CPI Hub - Migración a WebSocket Paralelo
+# PoC: Migración a WebSockets paralelos
 
-Documento técnico detallando los cambios arquitectónicos y de código necesarios para implementar el sistema de WebSocket paralelo con UserConnection.
-
-## 📋 Tabla de Contenidos
+## Tabla de Contenidos
 
 - [Resumen del Cambio](#-resumen-del-cambio)
 - [Arquitectura Actual vs Nueva](#-arquitectura-actual-vs-nueva)
@@ -11,7 +9,7 @@ Documento técnico detallando los cambios arquitectónicos y de código necesari
 - [Plan de Migración](#-plan-de-migración)
 - [Consideraciones de Performance](#-consideraciones-de-performance)
 
-## 🔄 Resumen del Cambio
+## Resumen del Cambio
 
 ### **Estado Actual**
 - Usuario se conecta al WebSocket solo cuando entra a un chat específico
@@ -24,7 +22,7 @@ Documento técnico detallando los cambios arquitectónicos y de código necesari
 - Status de conexión disponible en tiempo real para todos los usuarios
 - Dos conexiones WebSocket por usuario: UserConnection + Chat
 
-## 🏗️ Arquitectura Actual vs Nueva
+## Arquitectura Actual vs Nueva
 
 ### **Arquitectura Actual**
 ```mermaid
@@ -234,7 +232,7 @@ func (cm *ChatManager) HandleConnection(w http.ResponseWriter, r *http.Request, 
 }
 ```
 
-## 💻 Cambios en Frontend
+## Cambios en Frontend
 
 ### **1. Nuevo Hook: useUserConnection**
 
@@ -507,7 +505,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({ children }) => {
 };
 ```
 
-## 📋 Plan de Migración
+## Plan de Migración
 
 ### **Fase 1: Backend - Implementar UserConnection Manager**
 1. Crear `UserConnectionManager` en Go
@@ -570,6 +568,450 @@ describe('useUserConnection', () => {
     }));
     
     expect(result.current.connectionStatus).toBe('connecting');
+  });
+});
+```
+
+## Escalabilidad: Agregando Notificaciones en Tiempo Real
+
+Una vez implementado el sistema de WebSocket paralelo con UserConnection, es muy fácil escalarlo para agregar notificaciones en tiempo real. La arquitectura actual es perfecta para esta extensión.
+
+### **Arquitectura Escalada con Notificaciones**
+
+```mermaid
+graph TB
+    subgraph "Usuario Conectado"
+        A[Login] --> B[WS UserConnection]
+        A --> C[Navega a Chat]
+        C --> D[WS Chat Connection]
+        
+        B --> E[Status Updates]
+        B --> F[Notifications]
+        D --> G[Chat Messages]
+    end
+    
+    subgraph "Backend"
+        H[UserConnection Manager] --> I[Status Service]
+        H --> J[Notification Service]
+        K[Chat Manager] --> L[Message Service]
+    end
+    
+    B <--> H
+    D <--> K
+```
+
+### **¿Por qué esta arquitectura es escalable?**
+
+- ✅ **Una sola conexión** para status + notificaciones
+- ✅ **Menos overhead** de conexiones
+- ✅ **Fácil implementación** sin cambios arquitectónicos
+- ✅ **Escalable** para futuras funcionalidades
+
+## Implementación de Notificaciones
+
+### **1. Extensión del Backend: UserConnectionManager**
+
+```go
+// internal/websocket/user_connection.go (extendido)
+type UserConnectionMessage struct {
+    Type         string        `json:"type"`
+    UserID       int           `json:"user_id"`
+    Status       string        `json:"status,omitempty"`      // "online" | "offline"
+    Username     string        `json:"username,omitempty"`
+    Timestamp    string        `json:"timestamp"`
+    
+    // Nuevos campos para notificaciones
+    Notification *Notification `json:"notification,omitempty"`
+}
+
+type Notification struct {
+    ID           string `json:"id"`
+    Title        string `json:"title"`
+    Message      string `json:"message"`
+    Type         string `json:"type"`        // "post", "comment", "mention", "system"
+    SpaceID      int    `json:"space_id,omitempty"`
+    PostID       int    `json:"post_id,omitempty"`
+    FromUserID   int    `json:"from_user_id,omitempty"`
+    FromUsername string `json:"from_username,omitempty"`
+    Read         bool   `json:"read"`
+    CreatedAt    string `json:"created_at"`
+}
+
+// Nuevos métodos para notificaciones
+func (ucm *UserConnectionManager) SendNotification(userID int, notification *Notification) {
+    message := UserConnectionMessage{
+        Type:         "notification",
+        UserID:       userID,
+        Timestamp:    time.Now().Format(time.RFC3339),
+        Notification: notification,
+    }
+    
+    ucm.mutex.RLock()
+    conn, exists := ucm.connections[userID]
+    ucm.mutex.RUnlock()
+    
+    if exists && conn != nil {
+        err := conn.WriteJSON(message)
+        if err != nil {
+            log.Printf("Error sending notification: %v", err)
+            ucm.removeConnection(userID)
+        }
+    }
+}
+
+func (ucm *UserConnectionManager) BroadcastNotificationToSpace(spaceID int, notification *Notification) {
+    // Obtener todos los usuarios del espacio que están conectados
+    spaceUsers := ucm.getSpaceUsers(spaceID) // Implementar según tu lógica
+    
+    for _, userID := range spaceUsers {
+        ucm.SendNotification(userID, notification)
+    }
+}
+
+func (ucm *UserConnectionManager) BroadcastNotificationToAll(notification *Notification) {
+    ucm.mutex.RLock()
+    defer ucm.mutex.RUnlock()
+    
+    for userID, conn := range ucm.connections {
+        message := UserConnectionMessage{
+            Type:         "notification",
+            UserID:       userID,
+            Timestamp:    time.Now().Format(time.RFC3339),
+            Notification: notification,
+        }
+        
+        err := conn.WriteJSON(message)
+        if err != nil {
+            log.Printf("Error broadcasting notification: %v", err)
+            delete(ucm.connections, userID)
+        }
+    }
+}
+```
+
+### **2. Extensión del Frontend: useUserConnection Hook**
+
+```typescript
+// hooks/useUserConnection.ts (extendido)
+interface Notification {
+  id: string;
+  title: string;
+  message: string;
+  type: 'post' | 'comment' | 'mention' | 'system';
+  space_id?: number;
+  post_id?: number;
+  from_user_id?: number;
+  from_username?: string;
+  read: boolean;
+  created_at: string;
+}
+
+interface UserConnectionMessage {
+  type: 'user_status' | 'notification';
+  user_id: number;
+  status?: 'online' | 'offline';
+  username?: string;
+  timestamp: string;
+  notification?: Notification;
+}
+
+export const useUserConnection = ({ 
+  currentUser, 
+  baseUrl = 'ws://localhost:8080/v1/ws'
+}: UseUserConnectionProps) => {
+  const [userStatuses, setUserStatuses] = useState<Map<number, boolean>>(new Map());
+  const [notifications, setNotifications] = useState<Notification[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [connectionStatus, setConnectionStatus] = useState<'connecting' | 'connected' | 'disconnected'>('disconnected');
+  const socketRef = useRef<WebSocket | null>(null);
+
+  useEffect(() => {
+    if (!currentUser) return;
+
+    const wsUrl = `${baseUrl}/user-connection?user_id=${currentUser.id}`;
+    socketRef.current = new WebSocket(wsUrl);
+
+    socketRef.current.onmessage = (event) => {
+      try {
+        const message: UserConnectionMessage = JSON.parse(event.data);
+        
+        if (message.type === 'user_status') {
+          setUserStatuses(prev => {
+            const newMap = new Map(prev);
+            newMap.set(message.user_id, message.status === 'online');
+            return newMap;
+          });
+        }
+        
+        if (message.type === 'notification' && message.notification) {
+          setNotifications(prev => {
+            const newNotifications = [message.notification!, ...prev];
+            return newNotifications.slice(0, 50); // Mantener solo las últimas 50
+          });
+          
+          if (!message.notification.read) {
+            setUnreadCount(prev => prev + 1);
+          }
+        }
+      } catch (error) {
+        console.error("Error parseando mensaje de UserConnection:", error);
+      }
+    };
+
+    // ... resto del código existente
+  }, [currentUser?.id, baseUrl]);
+
+  const markNotificationAsRead = (notificationId: string) => {
+    setNotifications(prev => 
+      prev.map(notif => 
+        notif.id === notificationId 
+          ? { ...notif, read: true }
+          : notif
+      )
+    );
+    setUnreadCount(prev => Math.max(0, prev - 1));
+  };
+
+  const markAllAsRead = () => {
+    setNotifications(prev => 
+      prev.map(notif => ({ ...notif, read: true }))
+    );
+    setUnreadCount(0);
+  };
+
+  return { 
+    userStatuses, 
+    connectionStatus, 
+    isUserOnline, 
+    getOnlineUsersCount,
+    // Nuevas funciones para notificaciones
+    notifications,
+    unreadCount,
+    markNotificationAsRead,
+    markAllAsRead
+  };
+};
+```
+
+### **3. Componente de Notificaciones**
+
+```typescript
+// components/Notifications/Notifications.tsx
+import React, { useState } from 'react';
+import { useUserConnection } from '@/hooks/useUserConnection';
+import { useAppContext } from '@/context/AppContext';
+import './Notifications.css';
+
+export const Notifications: React.FC = () => {
+  const { currentUser } = useAppContext();
+  const { notifications, unreadCount, markNotificationAsRead, markAllAsRead } = useUserConnection({ currentUser });
+  const [isOpen, setIsOpen] = useState(false);
+
+  return (
+    <div className="notifications-container">
+      <button 
+        className="notifications-button"
+        onClick={() => setIsOpen(!isOpen)}
+      >
+        🔔 {unreadCount > 0 && <span className="unread-badge">{unreadCount}</span>}
+      </button>
+      
+      {isOpen && (
+        <div className="notifications-dropdown">
+          <div className="notifications-header">
+            <h3>Notificaciones</h3>
+            {unreadCount > 0 && (
+              <button onClick={markAllAsRead} className="mark-all-read">
+                Marcar todas como leídas
+              </button>
+            )}
+          </div>
+          
+          <div className="notifications-list">
+            {notifications.length === 0 ? (
+              <div className="no-notifications">No hay notificaciones</div>
+            ) : (
+              notifications.map(notification => (
+                <div 
+                  key={notification.id} 
+                  className={`notification-item ${!notification.read ? 'unread' : ''}`}
+                  onClick={() => markNotificationAsRead(notification.id)}
+                >
+                  <div className="notification-content">
+                    <div className="notification-title">{notification.title}</div>
+                    <div className="notification-message">{notification.message}</div>
+                    <div className="notification-time">
+                      {formatTime(notification.created_at)}
+                    </div>
+                  </div>
+                  {!notification.read && <div className="unread-indicator" />}
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+```
+
+## Tipos de Notificaciones Implementables
+
+### **1. Notificaciones de Posts**
+```go
+// Cuando alguien crea un post en un espacio que sigues
+notification := &Notification{
+    ID:           generateID(),
+    Title:        "Nuevo post",
+    Message:      fmt.Sprintf("%s publicó en %s", username, spaceName),
+    Type:         "post",
+    SpaceID:      spaceID,
+    PostID:       postID,
+    FromUserID:   userID,
+    FromUsername: username,
+    Read:         false,
+    CreatedAt:    time.Now().Format(time.RFC3339),
+}
+```
+
+### **2. Notificaciones de Comentarios**
+```go
+// Cuando alguien comenta en tu post
+notification := &Notification{
+    ID:           generateID(),
+    Title:        "Nuevo comentario",
+    Message:      fmt.Sprintf("%s comentó en tu post", username),
+    Type:         "comment",
+    SpaceID:      spaceID,
+    PostID:       postID,
+    FromUserID:   userID,
+    FromUsername: username,
+    Read:         false,
+    CreatedAt:    time.Now().Format(time.RFC3339),
+}
+```
+
+### **3. Notificaciones de Menciones**
+```go
+// Cuando alguien te menciona en un post o comentario
+notification := &Notification{
+    ID:           generateID(),
+    Title:        "Te mencionaron",
+    Message:      fmt.Sprintf("%s te mencionó en un post", username),
+    Type:         "mention",
+    SpaceID:      spaceID,
+    PostID:       postID,
+    FromUserID:   userID,
+    FromUsername: username,
+    Read:         false,
+    CreatedAt:    time.Now().Format(time.RFC3339),
+}
+```
+
+### **4. Notificaciones del Sistema**
+```go
+// Notificaciones administrativas o del sistema
+notification := &Notification{
+    ID:        generateID(),
+    Title:     "Mantenimiento programado",
+    Message:   "El sistema estará en mantenimiento el domingo de 2-4 AM",
+    Type:      "system",
+    Read:      false,
+    CreatedAt: time.Now().Format(time.RFC3339),
+}
+```
+
+## 🚀 Ventajas de esta Arquitectura Escalada
+
+### **Escalabilidad**
+- ✅ **Fácil agregar** nuevos tipos de notificaciones
+- ✅ **Una sola conexión** por usuario para múltiples funcionalidades
+- ✅ **Broadcasting eficiente** a usuarios específicos o grupos
+- ✅ **Escalable horizontalmente** con múltiples servidores
+
+### **Performance**
+- ✅ **Menor overhead** de conexiones (2 vs 3 WebSockets)
+- ✅ **Mensajes pequeños** y eficientes
+- ✅ **Manejo de estado optimizado** en el frontend
+- ✅ **Re-render mínimo** solo cuando cambia el estado
+
+### **Mantenibilidad**
+- ✅ **Código centralizado** en UserConnectionManager
+- ✅ **Fácil debugging** con una sola conexión por funcionalidad
+- ✅ **Testing simplificado** con mocks centralizados
+- ✅ **Documentación clara** de la arquitectura
+
+## 📋 Plan de Implementación de Notificaciones
+
+### **Fase 1: Backend - Extender UserConnectionManager**
+1. Agregar tipos `Notification` y extender `UserConnectionMessage`
+2. Implementar métodos `SendNotification`, `BroadcastNotificationToSpace`, etc.
+3. Crear sistema de triggers para diferentes eventos
+4. Testing de envío de notificaciones
+
+### **Fase 2: Frontend - Extender useUserConnection**
+1. Agregar estado de notificaciones al hook existente
+2. Implementar funciones `markNotificationAsRead`, `markAllAsRead`
+3. Testing de recepción y manejo de notificaciones
+
+### **Fase 3: UI - Componente de Notificaciones**
+1. Crear componente `Notifications` con dropdown
+2. Integrar con `Topbar` existente
+3. Implementar indicadores visuales (badges, estados)
+4. Testing de UI y interacciones
+
+### **Fase 4: Funcionalidades Específicas**
+1. Implementar notificaciones de posts
+2. Implementar notificaciones de comentarios
+3. Implementar notificaciones de menciones
+4. Implementar notificaciones del sistema
+
+### **Fase 5: Optimización y Persistencia**
+1. Agregar persistencia de notificaciones (opcional)
+2. Implementar configuración de preferencias
+3. Optimizar performance y memoria
+4. Testing completo del sistema
+
+## Configuración Adicional
+
+### **Variables de Entorno**
+```bash
+# .env.local (sin cambios adicionales)
+VITE_API_BASE_URL=http://localhost:8080
+VITE_WS_BASE_URL=ws://localhost:8080/v1/ws
+VITE_USER_CONNECTION_WS_URL=ws://localhost:8080/v1/ws/user-connection
+```
+
+### **Testing de Notificaciones**
+```typescript
+// tests/hooks/useUserConnection.test.ts (extendido)
+describe('useUserConnection - Notifications', () => {
+  it('should receive notifications', () => {
+    const { result } = renderHook(() => useUserConnection({
+      currentUser: mockUser
+    }));
+    
+    // Simular mensaje de notificación
+    const notificationMessage = {
+      type: 'notification',
+      user_id: 1,
+      timestamp: '2024-01-01T12:00:00Z',
+      notification: {
+        id: 'notif_123',
+        title: 'Test notification',
+        message: 'This is a test',
+        type: 'post',
+        read: false,
+        created_at: '2024-01-01T12:00:00Z'
+      }
+    };
+    
+    // Simular recepción de mensaje
+    // ... lógica de testing
+    
+    expect(result.current.notifications).toHaveLength(1);
+    expect(result.current.unreadCount).toBe(1);
   });
 });
 ```
