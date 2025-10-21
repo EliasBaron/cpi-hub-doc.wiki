@@ -200,29 +200,6 @@ func SetupWebSocketRoutes(router *gin.RouterGroup, userConnectionManager *websoc
 }
 ```
 
-### **3. Modificación del Chat Manager (habría que cambiarle el nombre a algo más abstracto)**
-
-```go
-// internal/websocket/chat.go
-type ChatManager struct {
-    spaceConnections map[int]map[int]*websocket.Conn // space_id -> user_id -> connection
-    userConnectionManager *UserConnectionManager // Referencia al manager de UserConnection
-    mutex sync.RWMutex
-}
-
-func (cm *ChatManager) HandleConnection(w http.ResponseWriter, r *http.Request, spaceID int) {
-    // ... código existente ...
-    
-    // Verificar si el usuario está conectado globalmente
-    if !cm.userConnectionManager.GetUserStatus(userID) {
-        http.Error(w, "User not connected", http.StatusForbidden)
-        return
-    }
-    
-    // ... resto del código existente ...
-}
-```
-
 ## Cambios en Frontend
 
 ### **1. Nuevo Hook: useUserConnection**
