@@ -209,7 +209,7 @@ func SetupWebSocketRoutes(router *gin.RouterGroup, userConnectionManager *websoc
 }
 ```
 
-### **3. Modificación del Chat Manager**
+### **3. Modificación del Chat Manager (habría que cambiarle el nombre a algo más abstracto)**
 
 ```go
 // internal/websocket/chat.go
