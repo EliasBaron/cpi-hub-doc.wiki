@@ -1,18 +1,9 @@
 # PoC: Migración a WebSockets paralelos
 
-## Tabla de Contenidos
-
-- [Resumen del Cambio](#-resumen-del-cambio)
-- [Arquitectura Actual vs Nueva](#-arquitectura-actual-vs-nueva)
-- [Cambios en Backend](#-cambios-en-backend)
-- [Cambios en Frontend](#-cambios-en-frontend)
-- [Plan de Migración](#-plan-de-migración)
-- [Consideraciones de Performance](#-consideraciones-de-performance)
-
 ## Resumen del Cambio
 
 ### **Estado Actual**
-- Usuario se conecta al WebSocket solo cuando entra a un chat específico
+- Usuario se conecta al WebSocket solo cuando entra a un SpaceChat específico
 - No hay información de status de conexión de usuarios
 - Una conexión WebSocket por chat activo
 
@@ -20,7 +11,7 @@
 - Usuario se conecta al WebSocket de UserConnection al hacer login
 - Usuario se conecta al WebSocket de chat cuando entra a un chat
 - Status de conexión disponible en tiempo real para todos los usuarios
-- Dos conexiones WebSocket por usuario: UserConnection + Chat
+- A lo sumo dos conexiones WebSocket en paralelo por usuario: UserConnection + SpaceChat
 
 ## Arquitectura Actual vs Nueva
 
