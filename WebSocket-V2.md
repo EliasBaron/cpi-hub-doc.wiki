@@ -922,7 +922,7 @@ notification := &Notification{
 }
 ```
 
-## 🚀 Ventajas de esta Arquitectura Escalada
+## Ventajas de esta Arquitectura Escalada
 
 ### **Escalabilidad**
 - ✅ **Fácil agregar** nuevos tipos de notificaciones
@@ -942,7 +942,7 @@ notification := &Notification{
 - ✅ **Testing simplificado** con mocks centralizados
 - ✅ **Documentación clara** de la arquitectura
 
-## 📋 Plan de Implementación de Notificaciones
+## Plan de Implementación de Notificaciones
 
 ### **Fase 1: Backend - Extender UserConnectionManager**
 1. Agregar tipos `Notification` y extender `UserConnectionMessage`
