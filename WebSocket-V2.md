@@ -1,4 +1,4 @@
-# CPI Hub - Migración a WebSocket Paralelo
+# Migración a WebSockets paralelos
 
 Documento técnico detallando los cambios arquitectónicos y de código necesarios para implementar el sistema de WebSocket paralelo con status de conexión global.
 
