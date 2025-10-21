@@ -57,7 +57,7 @@ graph TB
     D <--> G
 ```
 
-## 🔧 Cambios en Backend
+## Cambios en Backend
 
 ### **1. Nuevo Servicio: UserConnection Manager**
 
