@@ -187,19 +187,6 @@ func (ucm *UserConnectionManager) GetAllUserStatuses() map[int]bool {
 }
 ```
 
-### **2. Nuevas Rutas**
-
-```go
-// internal/routes/websocket.go
-func SetupWebSocketRoutes(router *gin.RouterGroup, userConnectionManager *websocket.UserConnectionManager) {
-    // Ruta existente para chat (modificada)
-    router.GET("/v1/ws/spaces/:spaceId", chatHandler)
-    
-    // Nueva ruta para UserConnection
-    router.GET("/v1/ws/user-connection", userConnectionManager.HandleConnection)
-}
-```
-
 ## Cambios en Frontend
 
 ### **1. Nuevo Hook: useUserConnection**
