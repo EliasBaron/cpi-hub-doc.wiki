@@ -1,6 +1,6 @@
-# Migración a WebSockets paralelos
+# CPI Hub - Migración a WebSocket Paralelo
 
-Documento técnico detallando los cambios arquitectónicos y de código necesarios para implementar el sistema de WebSocket paralelo con status de conexión global.
+Documento técnico detallando los cambios arquitectónicos y de código necesarios para implementar el sistema de WebSocket paralelo con UserConnection.
 
 ## 📋 Tabla de Contenidos
 
@@ -19,10 +19,10 @@ Documento técnico detallando los cambios arquitectónicos y de código necesari
 - Una conexión WebSocket por chat activo
 
 ### **Estado Deseado**
-- Usuario se conecta al WebSocket global al hacer login
+- Usuario se conecta al WebSocket de UserConnection al hacer login
 - Usuario se conecta al WebSocket de chat cuando entra a un chat
 - Status de conexión disponible en tiempo real para todos los usuarios
-- Dos conexiones WebSocket por usuario: Global + Chat
+- Dos conexiones WebSocket por usuario: UserConnection + Chat
 
 ## 🏗️ Arquitectura Actual vs Nueva
 
@@ -45,13 +45,13 @@ graph TB
 ```mermaid
 graph TB
     subgraph "Usuario"
-        A[Login] --> B[WS Global Connection]
+        A[Login] --> B[WS UserConnection]
         A --> C[Navega a Chat]
         C --> D[WS Chat Connection]
     end
     
     subgraph "Backend"
-        E[Global Status Server] --> F[User Status Manager]
+        E[UserConnection Server] --> F[Connection Manager]
         G[Chat WebSocket Server] --> H[Message Broadcasting]
     end
     
@@ -61,10 +61,10 @@ graph TB
 
 ## 🔧 Cambios en Backend
 
-### **1. Nuevo Servicio: Global Status Manager**
+### **1. Nuevo Servicio: UserConnection Manager**
 
 ```go
-// internal/websocket/global_status.go
+// internal/websocket/user_connection.go
 package websocket
 
 import (
@@ -76,14 +76,14 @@ import (
     "github.com/gorilla/websocket"
 )
 
-type GlobalStatusManager struct {
+type UserConnectionManager struct {
     connections map[int]*websocket.Conn // user_id -> connection
     userStatus  map[int]bool           // user_id -> online/offline
     mutex       sync.RWMutex
     upgrader    websocket.Upgrader
 }
 
-type GlobalStatusMessage struct {
+type UserConnectionMessage struct {
     Type     string `json:"type"`
     UserID   int    `json:"user_id"`
     Status   string `json:"status"` // "online" | "offline"
@@ -91,8 +91,8 @@ type GlobalStatusMessage struct {
     Timestamp string `json:"timestamp"`
 }
 
-func NewGlobalStatusManager() *GlobalStatusManager {
-    return &GlobalStatusManager{
+func NewUserConnectionManager() *UserConnectionManager {
+    return &UserConnectionManager{
         connections: make(map[int]*websocket.Conn),
         userStatus:  make(map[int]bool),
         upgrader: websocket.Upgrader{
@@ -103,7 +103,7 @@ func NewGlobalStatusManager() *GlobalStatusManager {
     }
 }
 
-func (gsm *GlobalStatusManager) HandleConnection(w http.ResponseWriter, r *http.Request) {
+func (ucm *UserConnectionManager) HandleConnection(w http.ResponseWriter, r *http.Request) {
     // Extraer user_id del query parameter
     userIDStr := r.URL.Query().Get("user_id")
     userID, err := strconv.Atoi(userIDStr)
@@ -112,29 +112,29 @@ func (gsm *GlobalStatusManager) HandleConnection(w http.ResponseWriter, r *http.
         return
     }
     
-    conn, err := gsm.upgrader.Upgrade(w, r, nil)
+    conn, err := ucm.upgrader.Upgrade(w, r, nil)
     if err != nil {
         log.Printf("Error upgrading connection: %v", err)
         return
     }
     
     // Registrar conexión
-    gsm.mutex.Lock()
-    gsm.connections[userID] = conn
-    gsm.userStatus[userID] = true
-    gsm.mutex.Unlock()
+    ucm.mutex.Lock()
+    ucm.connections[userID] = conn
+    ucm.userStatus[userID] = true
+    ucm.mutex.Unlock()
     
     // Notificar a todos que el usuario está online
-    gsm.broadcastUserStatus(userID, "online")
+    ucm.broadcastUserStatus(userID, "online")
     
     // Manejar mensajes entrantes
-    go gsm.handleMessages(userID, conn)
+    go ucm.handleMessages(userID, conn)
 }
 
-func (gsm *GlobalStatusManager) handleMessages(userID int, conn *websocket.Conn) {
+func (ucm *UserConnectionManager) handleMessages(userID int, conn *websocket.Conn) {
     defer func() {
         conn.Close()
-        gsm.removeConnection(userID)
+        ucm.removeConnection(userID)
     }()
     
     for {
@@ -147,51 +147,51 @@ func (gsm *GlobalStatusManager) handleMessages(userID int, conn *websocket.Conn)
     }
 }
 
-func (gsm *GlobalStatusManager) removeConnection(userID int) {
-    gsm.mutex.Lock()
-    delete(gsm.connections, userID)
-    gsm.userStatus[userID] = false
-    gsm.mutex.Unlock()
+func (ucm *UserConnectionManager) removeConnection(userID int) {
+    ucm.mutex.Lock()
+    delete(ucm.connections, userID)
+    ucm.userStatus[userID] = false
+    ucm.mutex.Unlock()
     
     // Notificar a todos que el usuario está offline
-    gsm.broadcastUserStatus(userID, "offline")
+    ucm.broadcastUserStatus(userID, "offline")
 }
 
-func (gsm *GlobalStatusManager) broadcastUserStatus(userID int, status string) {
-    message := GlobalStatusMessage{
+func (ucm *UserConnectionManager) broadcastUserStatus(userID int, status string) {
+    message := UserConnectionMessage{
         Type:      "user_status",
         UserID:    userID,
         Status:    status,
-        Username:  gsm.getUsername(userID), // Implementar según tu lógica
+        Username:  ucm.getUsername(userID), // Implementar según tu lógica
         Timestamp: time.Now().Format(time.RFC3339),
     }
     
-    gsm.mutex.RLock()
-    defer gsm.mutex.RUnlock()
+    ucm.mutex.RLock()
+    defer ucm.mutex.RUnlock()
     
-    for id, conn := range gsm.connections {
+    for id, conn := range ucm.connections {
         if id != userID { // No enviar a sí mismo
             err := conn.WriteJSON(message)
             if err != nil {
                 log.Printf("Error sending status message: %v", err)
-                delete(gsm.connections, id)
+                delete(ucm.connections, id)
             }
         }
     }
 }
 
-func (gsm *GlobalStatusManager) GetUserStatus(userID int) bool {
-    gsm.mutex.RLock()
-    defer gsm.mutex.RUnlock()
-    return gsm.userStatus[userID]
+func (ucm *UserConnectionManager) GetUserStatus(userID int) bool {
+    ucm.mutex.RLock()
+    defer ucm.mutex.RUnlock()
+    return ucm.userStatus[userID]
 }
 
-func (gsm *GlobalStatusManager) GetAllUserStatuses() map[int]bool {
-    gsm.mutex.RLock()
-    defer gsm.mutex.RUnlock()
+func (ucm *UserConnectionManager) GetAllUserStatuses() map[int]bool {
+    ucm.mutex.RLock()
+    defer ucm.mutex.RUnlock()
     
     statuses := make(map[int]bool)
-    for userID, status := range gsm.userStatus {
+    for userID, status := range ucm.userStatus {
         statuses[userID] = status
     }
     return statuses
@@ -202,12 +202,12 @@ func (gsm *GlobalStatusManager) GetAllUserStatuses() map[int]bool {
 
 ```go
 // internal/routes/websocket.go
-func SetupWebSocketRoutes(router *gin.RouterGroup, globalStatusManager *websocket.GlobalStatusManager) {
+func SetupWebSocketRoutes(router *gin.RouterGroup, userConnectionManager *websocket.UserConnectionManager) {
     // Ruta existente para chat (modificada)
     router.GET("/v1/ws/spaces/:spaceId", chatHandler)
     
-    // Nueva ruta para status global
-    router.GET("/v1/ws/global-status", globalStatusManager.HandleConnection)
+    // Nueva ruta para UserConnection
+    router.GET("/v1/ws/user-connection", userConnectionManager.HandleConnection)
 }
 ```
 
@@ -217,16 +217,16 @@ func SetupWebSocketRoutes(router *gin.RouterGroup, globalStatusManager *websocke
 // internal/websocket/chat.go
 type ChatManager struct {
     spaceConnections map[int]map[int]*websocket.Conn // space_id -> user_id -> connection
-    globalStatusManager *GlobalStatusManager // Referencia al manager global
+    userConnectionManager *UserConnectionManager // Referencia al manager de UserConnection
     mutex sync.RWMutex
 }
 
 func (cm *ChatManager) HandleConnection(w http.ResponseWriter, r *http.Request, spaceID int) {
     // ... código existente ...
     
-    // Verificar si el usuario está online globalmente
-    if !cm.globalStatusManager.GetUserStatus(userID) {
-        http.Error(w, "User not online", http.StatusForbidden)
+    // Verificar si el usuario está conectado globalmente
+    if !cm.userConnectionManager.GetUserStatus(userID) {
+        http.Error(w, "User not connected", http.StatusForbidden)
         return
     }
     
@@ -236,10 +236,10 @@ func (cm *ChatManager) HandleConnection(w http.ResponseWriter, r *http.Request, 
 
 ## 💻 Cambios en Frontend
 
-### **1. Nuevo Hook: useGlobalStatus**
+### **1. Nuevo Hook: useUserConnection**
 
 ```typescript
-// hooks/useGlobalStatus.ts
+// hooks/useUserConnection.ts
 import { useEffect, useRef, useState } from 'react';
 
 interface UserStatus {
@@ -249,7 +249,7 @@ interface UserStatus {
   timestamp: string;
 }
 
-interface GlobalStatusMessage {
+interface UserConnectionMessage {
   type: 'user_status';
   user_id: number;
   status: 'online' | 'offline';
@@ -257,15 +257,15 @@ interface GlobalStatusMessage {
   timestamp: string;
 }
 
-interface UseGlobalStatusProps {
+interface UseUserConnectionProps {
   currentUser: any;
   baseUrl?: string;
 }
 
-export const useGlobalStatus = ({ 
+export const useUserConnection = ({ 
   currentUser, 
   baseUrl = 'ws://localhost:8080/v1/ws'
-}: UseGlobalStatusProps) => {
+}: UseUserConnectionProps) => {
   const [userStatuses, setUserStatuses] = useState<Map<number, boolean>>(new Map());
   const [connectionStatus, setConnectionStatus] = useState<'connecting' | 'connected' | 'disconnected'>('disconnected');
   const socketRef = useRef<WebSocket | null>(null);
@@ -273,20 +273,20 @@ export const useGlobalStatus = ({
   useEffect(() => {
     if (!currentUser) return;
 
-    const wsUrl = `${baseUrl}/global-status?user_id=${currentUser.id}`;
-    console.log('Conectando a Global Status WebSocket:', wsUrl);
+    const wsUrl = `${baseUrl}/user-connection?user_id=${currentUser.id}`;
+    console.log('Conectando a UserConnection WebSocket:', wsUrl);
     
     setConnectionStatus('connecting');
     socketRef.current = new WebSocket(wsUrl);
 
     socketRef.current.onopen = () => {
-      console.log('Conectado a Global Status WebSocket');
+      console.log('Conectado a UserConnection WebSocket');
       setConnectionStatus('connected');
     };
 
     socketRef.current.onmessage = (event) => {
       try {
-        const message: GlobalStatusMessage = JSON.parse(event.data);
+        const message: UserConnectionMessage = JSON.parse(event.data);
         
         if (message.type === 'user_status') {
           setUserStatuses(prev => {
@@ -296,17 +296,17 @@ export const useGlobalStatus = ({
           });
         }
       } catch (error) {
-        console.error("Error parseando mensaje de status:", error);
+        console.error("Error parseando mensaje de UserConnection:", error);
       }
     };
 
     socketRef.current.onclose = () => {
-      console.log('Desconectado del Global Status WebSocket');
+      console.log('Desconectado del UserConnection WebSocket');
       setConnectionStatus('disconnected');
     };
 
     socketRef.current.onerror = (error) => {
-      console.error('Error en Global Status WebSocket:', error);
+      console.error('Error en UserConnection WebSocket:', error);
       setConnectionStatus('disconnected');
     };
 
@@ -375,7 +375,7 @@ export const useWebSocket = ({
 ```typescript
 // components/UsersList/UsersList.tsx (modificado)
 import React, { useState, useEffect } from 'react';
-import { useGlobalStatus } from '@/hooks/useGlobalStatus';
+import { useUserConnection } from '@/hooks/useUserConnection';
 import { useAppContext } from '@/context/AppContext';
 import './UsersList.css';
 
@@ -385,7 +385,7 @@ interface UsersListProps {
 
 export const UsersList: React.FC<UsersListProps> = ({ spaceId }) => {
   const { currentUser } = useAppContext();
-  const { isUserOnline, connectionStatus } = useGlobalStatus({ currentUser });
+  const { isUserOnline, connectionStatus } = useUserConnection({ currentUser });
   const [users, setUsers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -447,7 +447,7 @@ export const UsersList: React.FC<UsersListProps> = ({ spaceId }) => {
 // context/AppContext.tsx (modificado)
 import React, { createContext, useContext, useState, useCallback, useEffect, type ReactNode } from 'react';
 import { useLocation } from 'react-router-dom';
-import { useGlobalStatus } from '@/hooks/useGlobalStatus';
+import { useUserConnection } from '@/hooks/useUserConnection';
 // ... otros imports
 
 interface AppContextType {
@@ -457,9 +457,9 @@ interface AppContextType {
   isLoading: boolean;
   isFirstLoad: boolean;
   isUsersListCollapsed: boolean;
-  // Nuevas propiedades para status global
+  // Nuevas propiedades para UserConnection
   isUserOnline: (userId: number) => boolean;
-  globalConnectionStatus: 'connecting' | 'connected' | 'disconnected';
+  userConnectionStatus: 'connecting' | 'connected' | 'disconnected';
   fetchData: () => Promise<void>;
   selectSpace: (space: Space) => void;
   goToHome: () => void;
@@ -473,8 +473,8 @@ export const AppProvider: React.FC<AppProviderProps> = ({ children }) => {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   // ... otros estados existentes
 
-  // Hook para status global
-  const { isUserOnline, connectionStatus: globalConnectionStatus } = useGlobalStatus({ 
+  // Hook para UserConnection
+  const { isUserOnline, connectionStatus: userConnectionStatus } = useUserConnection({ 
     currentUser 
   });
 
@@ -489,7 +489,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({ children }) => {
     isUsersListCollapsed,
     // Nuevas propiedades
     isUserOnline,
-    globalConnectionStatus,
+    userConnectionStatus,
     fetchData,
     selectSpace,
     goToHome,
@@ -509,15 +509,15 @@ export const AppProvider: React.FC<AppProviderProps> = ({ children }) => {
 
 ## 📋 Plan de Migración
 
-### **Fase 1: Backend - Implementar Global Status Manager**
-1. Crear `GlobalStatusManager` en Go
-2. Agregar rutas para `/v1/ws/global-status`
-3. Modificar `ChatManager` para verificar status global
+### **Fase 1: Backend - Implementar UserConnection Manager**
+1. Crear `UserConnectionManager` en Go
+2. Agregar rutas para `/v1/ws/user-connection`
+3. Modificar `ChatManager` para verificar UserConnection
 4. Testing de conexiones paralelas
 
-### **Fase 2: Frontend - Implementar Hook Global**
-1. Crear `useGlobalStatus` hook
-2. Modificar `AppContext` para incluir status global
+### **Fase 2: Frontend - Implementar Hook UserConnection**
+1. Crear `useUserConnection` hook
+2. Modificar `AppContext` para incluir UserConnection
 3. Testing de conexiones paralelas en frontend
 
 ### **Fase 3: UI - Mostrar Status en UsersList**
@@ -534,17 +534,17 @@ export const AppProvider: React.FC<AppProviderProps> = ({ children }) => {
 
 ### **Backend**
 - **Memoria**: `O(n)` donde n = número de usuarios conectados
-- **CPU**: Mínimo overhead para broadcasting de status
-- **Red**: Solo mensajes de status (pequeños)
+- **CPU**: Mínimo overhead para broadcasting de UserConnection
+- **Red**: Solo mensajes de UserConnection (pequeños)
 
 ### **Frontend**
 - **Memoria**: `O(n)` para almacenar status de usuarios
-- **Conexiones**: 2 WebSockets por usuario (Global + Chat)
+- **Conexiones**: 2 WebSockets por usuario (UserConnection + Chat)
 - **Rendering**: Re-render solo cuando cambia status
 
 ### **Escalabilidad**
 - **Usuarios concurrentes**: Limitado por memoria del servidor
-- **Espacios**: No afecta el Global Status Manager
+- **Espacios**: No afecta el UserConnection Manager
 - **Mensajes**: Solo mensajes de chat activo
 
 ## 🔧 Configuración de Desarrollo
@@ -554,18 +554,18 @@ export const AppProvider: React.FC<AppProviderProps> = ({ children }) => {
 # .env.local
 VITE_API_BASE_URL=http://localhost:8080
 VITE_WS_BASE_URL=ws://localhost:8080/v1/ws
-VITE_GLOBAL_STATUS_WS_URL=ws://localhost:8080/v1/ws/global-status
+VITE_USER_CONNECTION_WS_URL=ws://localhost:8080/v1/ws/user-connection
 ```
 
 ### **Testing**
 ```typescript
-// tests/hooks/useGlobalStatus.test.ts
+// tests/hooks/useUserConnection.test.ts
 import { renderHook } from '@testing-library/react';
-import { useGlobalStatus } from '@/hooks/useGlobalStatus';
+import { useUserConnection } from '@/hooks/useUserConnection';
 
-describe('useGlobalStatus', () => {
-  it('should connect to global status WebSocket', () => {
-    const { result } = renderHook(() => useGlobalStatus({
+describe('useUserConnection', () => {
+  it('should connect to UserConnection WebSocket', () => {
+    const { result } = renderHook(() => useUserConnection({
       currentUser: mockUser
     }));
     
