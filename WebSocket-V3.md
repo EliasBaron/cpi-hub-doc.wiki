@@ -1,815 +1,608 @@
-# PoC: Migración a WebSockets paralelos
-
-## Resumen del Cambio
-
-### **Estado Actual**
-
-- Usuario se conecta al WebSocket solo cuando entra a un SpaceChat específico
-
-- No hay información de status de conexión de usuarios
-
-- Una conexión WebSocket por chat activo
-
-### **Estado Deseado**
-
-- Usuario se conecta al WebSocket de UserConnection al hacer login
-
-- Usuario se conecta al WebSocket de chat cuando entra a un chat
-
-- Usuario se conecta al WebSocket de Notificaciones al hacer login
-
-- Status de conexión disponible en tiempo real para todos los usuarios
-
-- Notificaciones en tiempo real para reacciones a posts/comentarios
-
-- A lo sumo tres conexiones WebSocket en paralelo por usuario: UserConnection + SpaceChat + Notifications
-
-## Arquitectura Actual vs Nueva
-
-### **Arquitectura Actual**
-
-```mermaid
-graph TB
-    subgraph "Usuario"
-        A[Login] --> B[Navega a Chat]
-        B --> C[WS Chat Connection]
-    end
-    
-    subgraph "Backend"
-        D[Chat WebSocket Server] --> E[Message Broadcasting]
-    end
-    
-    C <--> D
-```
-
-### **Arquitectura Nueva**
-
-```mermaid
-graph TB
-    subgraph "Usuario"
-        A[Login] --> B[WS UserConnection]
-        A --> F[WS Notifications]
-        A --> C[Navega a Chat]
-        C --> D[WS Chat Connection]
-    end
-    
-    subgraph "Backend"
-        E[UserConnection Server] --> G[Connection Manager]
-        H[Notification Server] --> I[Notification Manager]
-        J[Chat WebSocket Server] --> K[Message Broadcasting]
-    end
-    
-    B <--> E
-    F <--> H
-    D <--> J
-```
-
-## Cambios en Backend
-
-```mermaid
-graph TB
-    subgraph "Client Layer"
-        C1[Chat Client]
-        C2[Status Client]
-        C3[Notification Client]
-    end
-    
-    subgraph "Events Usecase Layer"
-        EU[EventsUsecase]
-    end
-    
-    subgraph "Manager Layer"
-        HM[HubManager]
-        CM[ClientManager]
-        UCM[UserConnectionManager]
-        NM[NotificationManager]
-    end
-    
-    subgraph "Configuration"
-        WC[WebSocketConfig]
-    end
-    
-    subgraph "Domain Layer"
-        HUB[Hub]
-        CLIENT[Client]
-        MSG[Message Types]
-        NOTIF[Notification Types]
-    end
-    
-    subgraph "Infrastructure"
-        WS[WebSocket Wrapper]
-        REPO[Events Repository]
-        NOTIF_REPO[Notification Repository]
-    end
-    
-    %% Connections
-    C1 --> EU
-    C2 --> EU
-    C3 --> EU
-    EU --> HM
-    EU --> UCM
-    EU --> NM
-    EU --> CM
-    EU --> WC
-    HM --> HUB
-    CM --> CLIENT
-    UCM --> CLIENT
-    NM --> CLIENT
-    EU --> WS
-    EU --> REPO
-    EU --> NOTIF_REPO
-    
-    %% Styling
-    classDef clientClass fill:#e1f5fe
-    classDef usecaseClass fill:#f3e5f5
-    classDef managerClass fill:#e8f5e8
-    classDef configClass fill:#fff3e0
-    classDef domainClass fill:#fce4ec
-    classDef infraClass fill:#f1f8e9
-    
-    class C1,C2,C3 clientClass
-    class EU usecaseClass
-    class HM,CM,UCM,NM managerClass
-    class WC configClass
-    class HUB,CLIENT,MSG,NOTIF domainClass
-    class WS,REPO,NOTIF_REPO infraClass
-```
-
-### Componentes Principales
-
-#### 1. **EventsUsecase** (`events_usecase.go`)
-
-- **Propósito**: Caso de uso principal que orquesta toda la lógica de eventos
-
-- **Responsabilidades**:
-
-  - Manejar conexiones WebSocket para chat en espacios
-
-  - Crear y registrar clientes en el hub
-
-  - Difundir mensajes a espacios específicos
-
-  - Validar contenido de mensajes
-
-  - Delegar conexiones de estado de usuario
-
-  - Delegar conexiones de notificaciones
-
-#### 2. **HubManager** (`hub_manager.go`)
-
-- **Propósito**: Gestor central del hub que coordina todas las conexiones
-
-- **Responsabilidades**:
-
-  - Mantener registro de todos los clientes conectados
-
-  - Manejar registro/desregistro de clientes
-
-  - Difundir mensajes a espacios específicos
-
-  - Enviar mensajes de bienvenida y despedida
-
-  - Coordinar comunicación entre clientes
-
-#### 3. **ClientManager** (`client_manager.go`)
-
-- **Propósito**: Gestor individual para cada conexión de cliente
-
-- **Responsabilidades**:
-
-  - Manejar lectura y escritura de mensajes WebSocket
-
-  - Procesar mensajes entrantes (chat, ping/pong)
-
-  - Validar mensajes de chat
-
-  - Mantener conexión viva con ping/pong
-
-  - Difundir mensajes de chat al espacio
-
-#### 4. **UserConnectionManager** (`user_connection_manager.go`)
-
-- **Propósito**: Gestor del estado online/offline de usuarios
-
-- **Responsabilidades**:
-
-  - Manejar conexiones para estado de usuario
-
-  - Notificar cambios de estado (online/offline)
-
-  - Enviar lista de usuarios conectados
-
-  - Gestionar límites de conexiones
-
-  - Mantener conexiones de estado con ping/pong
-
-#### 5. **NotificationManager** (`notification_manager.go`)
-
-- **Propósito**: Gestor de conexiones WebSocket para notificaciones en tiempo real
-
-- **Responsabilidades**:
-
-  - Manejar conexiones WebSocket de notificaciones por usuario
-
-  - Mantener mapa de conexiones: `map[int]*websocket.Conn` (user_id -> connection)
-
-  - Enviar notificaciones a usuarios específicos cuando están conectados
-
-  - Gestionar límites de conexiones
-
-  - Mantener conexiones vivas con ping/pong
-
-  - Cerrar conexiones anteriores si un usuario se reconecta
-
-#### 6. **NotificationUsecase** (`notification_usecase.go`)
-
-- **Propósito**: Caso de uso para lógica de negocio de notificaciones
-
-- **Responsabilidades**:
-
-  - Crear notificaciones cuando ocurren eventos (reacciones)
-
-  - Persistir notificaciones en MongoDB
-
-  - Emitir notificaciones vía WebSocket si el usuario está conectado
-
-  - Obtener notificaciones de usuario
-
-  - Marcar notificaciones como leídas
-
-  - Obtener contador de notificaciones no leídas
-
-#### 7. **WebSocketConfig** (`config.go`)
-
-- **Propósito**: Configuración centralizada para todos los componentes WebSocket
-
-- **Configuraciones**:
-
-  - Timeouts (WriteWait, PongWait, PingPeriod)
-
-  - Límites de mensaje (MaxMessageSize)
-
-  - Buffer sizes (SendBufferSize)
-
-  - Límites de conexión (MaxConnections)
-
-### Flujo de Conexión de Chat
-
-```mermaid
-sequenceDiagram
-    participant Client as Chat Client
-    participant EU as EventsUsecase
-    participant HM as HubManager
-    participant CM as ClientManager
-    participant Hub as Hub
-    
-    Client->>EU: HandleConnection()
-    EU->>EU: Create WebSocket Upgrader
-    EU->>Client: Upgrade to WebSocket
-    EU->>EU: CreateClient()
-    EU->>EU: RegisterClient()
-    EU->>Hub: Register channel
-    EU->>CM: NewClientManager()
-    EU->>CM: Start ReadPump()
-    EU->>CM: Start WritePump()
-    HM->>Hub: Process Register
-    HM->>Hub: Send welcome message
-    Hub->>Client: Join notification
-```
-
-### Flujo de Mensaje de Chat
-
-```mermaid
-sequenceDiagram
-    participant Client as Chat Client
-    participant CM as ClientManager
-    participant HM as HubManager
-    participant Hub as Hub
-    participant OtherClients as Other Clients
-    
-    Client->>CM: Send chat message
-    CM->>CM: handleMessage()
-    CM->>CM: handleChatMessage()
-    CM->>CM: validateChatMessage()
-    CM->>CM: broadcastChatMessage()
-    CM->>Hub: SpaceBroadcast channel
-    HM->>Hub: Process SpaceBroadcast
-    HM->>OtherClients: Send to space clients
-    OtherClients->>OtherClients: Receive message
-```
-
-### Flujo de Estado de Usuario
-
-```mermaid
-sequenceDiagram
-    participant Client as Status Client
-    participant EU as EventsUsecase
-    participant UCM as UserConnectionManager
-    participant OtherUsers as Other Users
-    
-    Client->>EU: HandleUserConnection()
-    EU->>UCM: HandleConnection()
-    UCM->>UCM: Upgrade WebSocket
-    UCM->>UCM: Register user connection
-    UCM->>Client: Send initial status
-    UCM->>Client: Send connected users list
-    UCM->>OtherUsers: Broadcast user online
-    OtherUsers->>OtherUsers: Update user status
-```
-
-### Flujo de Conexión de Notificaciones
-
-```mermaid
-sequenceDiagram
-    participant Client as Notification Client
-    participant EU as EventsUsecase
-    participant NM as NotificationManager
-    
-    Client->>EU: HandleNotificationConnection()
-    EU->>NM: HandleConnection()
-    NM->>NM: Check max connections
-    NM->>NM: Upgrade WebSocket
-    NM->>NM: Close existing connection if exists
-    NM->>NM: Register user connection
-    NM->>NM: Start handleMessages goroutine
-    NM->>Client: Connection established
-```
-
-### Flujo de Notificación de Reacción
-
-```mermaid
-sequenceDiagram
-    participant User as User A (Reacts)
-    participant Handler as ReactionHandler
-    participant RU as ReactionUsecase
-    participant Repo as ReactionRepository
-    participant NU as NotificationUsecase
-    participant NRepo as NotificationRepository
-    participant NM as NotificationManager
-    participant UserB as User B (Owner, Connected)
-    
-    User->>Handler: POST /reactions
-    Handler->>RU: AddReaction()
-    RU->>RU: Validate reaction
-    RU->>Repo: AddReaction() → MongoDB
-    RU->>RU: Get owner (post/comment.CreatedBy)
-    RU->>NU: CreateNotification()
-    NU->>NU: Create notification object
-    NU->>NRepo: SaveNotification() → MongoDB
-    NU->>NM: BroadcastToUser(owner_id)
-    NM->>NM: Check if user connected
-    alt User B is connected
-        NM->>UserB: Send notification via WebSocket
-        UserB->>UserB: Receive notification
-    else User B not connected
-        NM->>NM: Skip (notification persisted)
-    end
-```
-
-## Cambios en Frontend
-
-```mermaid
-graph TB
-    subgraph "App Level"
-        App[App.tsx]
-        AppProvider[AppProvider]
-        AppContext[AppContext]
-    end
-    
-    subgraph "WebSocket Hooks"
-        useUserConnection[useUserConnection Hook]
-        useWebSocket[useWebSocket Hook]
-        useNotifications[useNotifications Hook]
-    end
-    
-    subgraph "API Layer"
-        websocketAPI[websocket.ts API]
-        notificationsAPI[notifications.ts API]
-    end
-    
-    subgraph "Types"
-        userConnectionTypes[userConnection.ts]
-        chatTypes[Chat Types]
-        notificationTypes[notification.ts]
-    end
-    
-    subgraph "UI Components"
-        Topbar[Topbar Component]
-        UsersList[UsersList Component]
-        SpaceChat[SpaceChat Page]
-        MessageList[MessageList Component]
-        MessageInput[MessageInput Component]
-        Notifications[Notifications Component]
-    end
-    
-    subgraph "Pages"
-        Space[Space Page]
-        Post[Post Page]
-        Home[Home Page]
-    end
-    
-    %% Connections
-    App --> AppProvider
-    AppProvider --> AppContext
-    AppContext --> useUserConnection
-    AppContext --> useWebSocket
-    AppContext --> useNotifications
-    
-    useUserConnection --> websocketAPI
-    useWebSocket --> websocketAPI
-    useNotifications --> websocketAPI
-    useNotifications --> notificationsAPI
-    
-    useUserConnection --> userConnectionTypes
-    useWebSocket --> chatTypes
-    useNotifications --> notificationTypes
-    
-    AppContext --> Topbar
-    AppContext --> UsersList
-    AppContext --> Space
-    AppContext --> Post
-    AppContext --> Home
-    AppContext --> Notifications
-    
-    SpaceChat --> useWebSocket
-    SpaceChat --> MessageList
-    SpaceChat --> MessageInput
-    
-    MessageList --> useWebSocket
-    MessageInput --> useWebSocket
-    
-    UsersList --> AppContext
-    Topbar --> AppContext
-    Notifications --> useNotifications
-```
-
-#### **App.tsx**
-
-- **Qué es**: Componente raíz de la aplicación
-
-- **Qué hace**: Configura el routing y envuelve toda la app con AppProvider
-
-- **Cómo funciona**: Renderiza las rutas protegidas y públicas, proporciona el contexto global
-
-#### **AppProvider**
-
-- **Qué es**: Proveedor del contexto global de la aplicación
-
-- **Qué hace**: Maneja el estado global (usuario, espacios, posts) y proporciona funciones compartidas
-
-- **Cómo funciona**: Usa React Context para compartir estado entre todos los componentes hijos
-
-#### **AppContext**
-
-- **Qué es**: Contexto React que contiene el estado global
-
-- **Qué hace**: Expone funciones como `isUserOnline`, `userConnectionStatus`, `fetchData`, etc.
-
-- **Cómo funciona**: Centraliza la lógica de estado y la comparte con todos los componentes que lo necesiten
-
-### **WebSocket Hooks**
-
-#### **useUserConnection Hook**
-
-- **Qué es**: Hook personalizado para manejar la conexión WebSocket de estado de usuarios
-
-- **Qué hace**: Se conecta al WebSocket de UserConnection, maneja estados online/offline de usuarios
-
-- **Cómo funciona**: 
-
-  - Se conecta automáticamente cuando el usuario hace login
-
-  - Escucha mensajes de tipo `user_status`
-
-  - Mantiene un Map con el estado de todos los usuarios
-
-  - Proporciona función `isUserOnline(userId)` para verificar estado
-
-#### **useWebSocket Hook**
-
-- **Qué es**: Hook personalizado para manejar la conexión WebSocket de chat
-
-- **Qué hace**: Se conecta al WebSocket de chat específico de un espacio, maneja mensajes de chat
-
-- **Cómo funciona**:
-
-  - Se conecta cuando el usuario entra a un chat específico
-
-  - Maneja mensajes de tipo `chat` y `join`
-
-  - Previene duplicación de mensajes `join`
-
-  - Proporciona función `sendMessage()` para enviar mensajes
-
-#### **useNotifications Hook**
-
-- **Qué es**: Hook personalizado para manejar la conexión WebSocket de notificaciones
-
-- **Qué hace**: Se conecta al WebSocket de notificaciones, maneja notificaciones en tiempo real
-
-- **Cómo funciona**:
-
-  - Se conecta automáticamente cuando el usuario hace login (si está habilitado)
-
-  - Carga notificaciones iniciales desde el backend vía HTTP
-
-  - Escucha mensajes de tipo `notification` en tiempo real
-
-  - Mantiene estado de notificaciones y contador de no leídas
-
-  - Previene duplicación de notificaciones usando Set de IDs procesados
-
-  - Implementa reconexión automática si se pierde la conexión
-
-  - Proporciona funciones:
-    - `markAsRead(notificationId)`: Marca una notificación como leída
-    - `markAllAsRead()`: Marca todas las notificaciones como leídas
-    - `closeToast()`: Cierra el toast de notificación
-
+# Flujo de Notificaciones: Comunicación Frontend-Backend
+
+## Resumen Ejecutivo
+
+Este documento describe el flujo completo del sistema de notificaciones en tiempo real de CPI Hub, desde la creación de una reacción hasta la visualización de la notificación en el frontend. El sistema utiliza WebSockets para notificaciones en tiempo real y MongoDB para persistencia.
+
+---
+
+## Componentes Intervinientes
+
+### Backend (cpi-hub-api)
+
+#### 1. **ReactionHandler** (`handlers/reaction/reaction.go`)
+- **Responsabilidad**: Punto de entrada HTTP para operaciones de reacciones
+- **Métodos clave**:
+  - `AddReaction()`: Recibe request HTTP POST para crear/actualizar reacción
+- **Ubicación**: `internal/infrastructure/entrypoint/handlers/reaction/`
+
+#### 2. **ReactionUsecase** (`usecase/reaction/reaction_usecase.go`)
+- **Responsabilidad**: Lógica de negocio para reacciones
+- **Métodos clave**:
+  - `AddReaction()`: Valida, persiste reacción y dispara creación de notificación
+- **Dependencias**:
+  - `ReactionRepository`: Persistencia en MongoDB
+  - `PostRepository`: Validación de posts
+  - `CommentRepository`: Validación de comentarios
+  - `NotificationUsecase`: Creación de notificaciones
+- **Ubicación**: `internal/core/usecase/reaction/`
+
+#### 3. **NotificationUsecase** (`usecase/notification/notification_usecase.go`)
+- **Responsabilidad**: Lógica de negocio para notificaciones
+- **Métodos clave**:
+  - `CreateNotification()`: Crea notificación y la emite vía WebSocket
+  - `GetUserNotifications()`: Obtiene notificaciones de un usuario
+  - `MarkAsRead()`: Marca notificación como leída
+  - `MarkAllAsRead()`: Marca todas como leídas
+  - `GetUnreadCount()`: Obtiene contador de no leídas
+- **Dependencias**:
+  - `NotificationRepository`: Persistencia en MongoDB
+  - `NotificationManager`: Emisión vía WebSocket
+- **Ubicación**: `internal/core/usecase/notification/`
+
+#### 4. **NotificationManager** (`usecase/events/notification_manager.go`)
+- **Responsabilidad**: Gestión de conexiones WebSocket para notificaciones
+- **Estructura**:
+  - `connections map[int]*websocket.Conn`: Mapa de user_id → conexión WebSocket
+  - `mutex sync.RWMutex`: Protección thread-safe
+- **Métodos clave**:
+  - `HandleConnection()`: Maneja nueva conexión WebSocket
+  - `BroadcastToUser()`: Envía notificación a usuario específico si está conectado
+  - `handleMessages()`: Mantiene conexión viva con ping/pong
+  - `removeConnection()`: Elimina conexión cuando se cierra
+- **Ubicación**: `internal/core/usecase/events/`
+
+#### 5. **NotificationRepository** (`repositories/mongo/notification/notification_repository.go`)
+- **Responsabilidad**: Persistencia de notificaciones en MongoDB
+- **Métodos clave**:
+  - `SaveNotification()`: Guarda notificación en MongoDB
+  - `GetUserNotifications()`: Obtiene notificaciones de un usuario (paginado)
+  - `MarkAsRead()`: Marca una notificación como leída
+  - `MarkAllAsRead()`: Marca todas las notificaciones de un usuario como leídas
+  - `GetUnreadCount()`: Cuenta notificaciones no leídas
+- **Ubicación**: `internal/infrastructure/adapters/repositories/mongo/notification/`
+
+#### 6. **EventsHandler** (`handlers/events/events.go`)
+- **Responsabilidad**: Handler HTTP/WebSocket para eventos en tiempo real
+- **Métodos clave**:
+  - `ConnectNotifications()`: Endpoint para conexión WebSocket de notificaciones
+- **Ubicación**: `internal/infrastructure/entrypoint/handlers/events/`
+
+#### 7. **EventsUsecase** (`usecase/events/events_usecase.go`)
+- **Responsabilidad**: Orquesta conexiones WebSocket
+- **Métodos clave**:
+  - `HandleNotificationConnection()`: Delega conexión a NotificationManager
+- **Ubicación**: `internal/core/usecase/events/`
+
+### Frontend (cpi-hub-fe)
+
+#### 1. **useNotifications Hook** (`hooks/useNotifications.ts`)
+- **Responsabilidad**: Gestión del estado y conexión WebSocket de notificaciones
 - **Estado gestionado**:
   - `notifications`: Array de notificaciones
   - `unreadCount`: Contador de notificaciones no leídas
-  - `connectionStatus`: Estado de la conexión WebSocket
+  - `connectionStatus`: Estado de conexión WebSocket
   - `isLoading`: Estado de carga inicial
   - `toastNotification`: Notificación actual para mostrar en toast
-
-### **API Layer**
-
-#### **websocket.ts API**
-
-- **Qué es**: Capa de abstracción para crear conexiones WebSocket
-
-- **Qué hace**: Centraliza la creación de conexiones WebSocket con URLs y parámetros correctos
-
-- **Cómo funciona**:
-
-  - `createUserConnectionWebSocket(userId)`: Crea conexión para estado de usuarios
-
-  - `createChatWebSocket(spaceId, userId, username)`: Crea conexión para chat específico
-
-  - `createNotificationWebSocket(userId)`: Crea conexión para notificaciones
-
-  - Maneja la configuración de URLs y parámetros de query
-
-#### **notifications.ts API**
-
-- **Qué es**: Capa de API HTTP para operaciones de notificaciones
-
-- **Qué hace**: Proporciona funciones para interactuar con el backend de notificaciones
-
 - **Funciones**:
+  - `markAsRead()`: Marca una notificación como leída
+  - `markAllAsRead()`: Marca todas como leídas
+  - `closeToast()`: Cierra el toast de notificación
+- **Comportamiento**:
+  - Carga notificaciones iniciales vía HTTP al montarse
+  - Se conecta a WebSocket para recibir notificaciones en tiempo real
+  - Previene duplicación usando Set de IDs procesados
+  - Implementa reconexión automática si se pierde la conexión
+- **Ubicación**: `src/hooks/useNotifications.ts`
 
-  - `getNotifications(userId, limit, offset)`: Obtiene notificaciones del usuario
-
-  - `getUnreadCount(userId)`: Obtiene contador de notificaciones no leídas
-
-  - `markNotificationAsRead(userId, notificationId)`: Marca una notificación como leída
-
-  - `markAllNotificationsAsRead(userId)`: Marca todas las notificaciones como leídas
-
-### **Types**
-
-#### **userConnection.ts**
-
-- **Qué es**: Definiciones de tipos TypeScript para UserConnection
-
-- **Qué hace**: Define interfaces para mensajes y props del WebSocket de UserConnection
-
-- **Cómo funciona**: Asegura type safety en toda la aplicación para UserConnection
-
-#### **Chat Types**
-
-- **Qué es**: Definiciones de tipos TypeScript para Chat WebSocket
-
-- **Qué hace**: Define interfaces para mensajes de chat, datos de mensajes, etc.
-
-- **Cómo funciona**: Asegura type safety para el sistema de chat
-
-#### **notification.ts**
-
-- **Qué es**: Definiciones de tipos TypeScript para Notificaciones
-
-- **Qué hace**: Define interfaces para notificaciones y mensajes de notificación
-
-- **Interfaces principales**:
-
-  ```typescript
-  interface Notification {
-    id: string;
-    type: 'reaction';
-    entity_type: 'post' | 'comment';
-    entity_id: number;
-    post_id?: number;
-    user_id: number;
-    read: boolean;
-    created_at: string;
-  }
-
-  interface NotificationMessage {
-    type: 'notification';
-    data: Notification;
-    timestamp: string;
-  }
-  ```
-
-- **Cómo funciona**: Asegura type safety para el sistema de notificaciones
-
-### **UI Components**
-
-#### **Topbar Component**
-
-- **Qué es**: Barra superior de navegación
-
-- **Qué hace**: Muestra el estado de conexión del usuario actual en el dropdown
-
-- **Cómo funciona**: Usa `userConnectionStatus` del AppContext para mostrar "En línea" o "Desconectado"
-
-#### **UsersList Component**
-
-- **Qué es**: Lista de usuarios de un espacio específico
-
-- **Qué hace**: Muestra usuarios ordenados por estado de conexión (conectados primero)
-
-- **Cómo funciona**:
-
-  - Usa `isUserOnline()` del AppContext para determinar estado
-
-  - Ordena usuarios: conectados primero, luego desconectados
-
-  - Aplica estilos diferentes (grisáceo para desconectados)
-
-  - Muestra "En línea" para usuarios conectados
-
-#### **SpaceChat Page**
-
-- **Qué es**: Página de chat de un espacio específico
-
-- **Qué hace**: Renderiza la interfaz completa de chat
-
-- **Cómo funciona**: Integra MessageList y MessageInput, usa useWebSocket para comunicación
-
-#### **MessageList Component**
-
-- **Qué es**: Lista de mensajes del chat
-
-- **Qué hace**: Muestra mensajes históricos y nuevos mensajes en tiempo real
-
-- **Cómo funciona**: Recibe mensajes del hook useWebSocket y los renderiza
-
-#### **MessageInput Component**
-
-- **Qué es**: Campo de entrada para escribir mensajes
-
-- **Qué hace**: Permite al usuario escribir y enviar mensajes
-
-- **Cómo funciona**: Usa `sendMessage()` del hook useWebSocket para enviar mensajes
-
-#### **Notifications Component**
-
-- **Qué es**: Componente para mostrar notificaciones
-
-- **Qué hace**: Muestra lista de notificaciones y contador de no leídas
-
-- **Cómo funciona**:
-
-  - Usa `useNotifications` hook para obtener notificaciones
-
-  - Muestra toast cuando llega una nueva notificación
-
+#### 2. **Notifications Component** (`components/Notifications/Notifications.tsx`)
+- **Responsabilidad**: UI para mostrar notificaciones
+- **Funcionalidades**:
+  - Muestra dropdown con lista de notificaciones
+  - Muestra badge con contador de no leídas
   - Permite marcar notificaciones como leídas
+  - Navega al post/comentario al hacer click
+  - Muestra estado de conexión WebSocket
+- **Ubicación**: `src/components/Notifications/Notifications.tsx`
 
-  - Muestra contador de notificaciones no leídas
+#### 3. **NotificationToast Component** (`components/NotificationToast/NotificationToast.tsx`)
+- **Responsabilidad**: Muestra toast cuando llega una nueva notificación
+- **Ubicación**: `src/components/NotificationToast/NotificationToast.tsx`
 
-## Flujo de Datos
+#### 4. **notifications API** (`api/notifications.ts`)
+- **Responsabilidad**: Funciones HTTP para operaciones de notificaciones
+- **Funciones**:
+  - `getNotifications()`: GET `/users/:user_id/notifications`
+  - `getUnreadCount()`: GET `/users/:user_id/notifications/unread-count`
+  - `markNotificationAsRead()`: PUT `/users/:user_id/notifications/:notification_id/read`
+  - `markAllNotificationsAsRead()`: PUT `/users/:user_id/notifications/read-all`
+- **Ubicación**: `src/api/notifications.ts`
 
-### **UserConnection WebSocket**
+#### 5. **websocket API** (`api/websocket.ts`)
+- **Responsabilidad**: Factory functions para crear conexiones WebSocket
+- **Funciones**:
+  - `createNotificationWebSocket()`: Crea conexión WebSocket para notificaciones
+- **Ubicación**: `src/api/websocket.ts`
 
-1. **Login** → AppContext → useUserConnection → websocketAPI → UserConnection WS
+#### 6. **reactions API** (`api/reactions.ts`)
+- **Responsabilidad**: Funciones HTTP para operaciones de reacciones
+- **Funciones**:
+  - `addReaction()`: POST `/reactions` - Crea/actualiza reacción
+- **Ubicación**: `src/api/reactions.ts`
 
-2. **Estado recibido** → useUserConnection → AppContext → UsersList/Topbar
+---
 
-3. **UI actualizada** con estado en tiempo real
+## Caso de Uso: Notificación de Reacción
 
-### **Chat WebSocket**
+### Escenario
+**Usuario A** reacciona (like) al **Post #123** creado por **Usuario B**. El sistema debe:
+1. Persistir la reacción
+2. Crear una notificación para el Usuario B
+3. Enviar la notificación en tiempo real si el Usuario B está conectado
+4. Mostrar la notificación en el frontend del Usuario B
 
-1. **Entrar a chat** → SpaceChat → useWebSocket → websocketAPI → Chat WS
+### Flujo Completo Paso a Paso
 
-2. **Mensaje recibido** → useWebSocket → MessageList
-
-3. **Mensaje enviado** → MessageInput → useWebSocket → Chat WS
-
-### **Notifications WebSocket**
-
-1. **Login** → AppContext → useNotifications → websocketAPI → Notifications WS
-
-2. **Carga inicial** → useNotifications → notificationsAPI → GET /notifications
-
-3. **Notificación recibida** → useNotifications → Notifications Component → Toast
-
-4. **Reacción creada** → Backend → NotificationManager → WebSocket → useNotifications
-
-5. **UI actualizada** con nueva notificación y contador
-
-## Integración con Reacciones
-
-### Flujo Completo de Notificación de Reacción
+#### Fase 1: Usuario A Reacciona (Frontend)
 
 ```
-1. Usuario A reacciona a Post/Comentario de Usuario B
+1. Usuario A hace click en botón "Like" en el Post #123
    ↓
-2. Frontend: POST /v1/reactions
+2. Componente ReactionButtons llama addReaction()
    ↓
-3. Backend: ReactionHandler.AddReaction()
-   ↓
-4. Backend: ReactionUsecase.AddReaction()
-   ↓
-5. Backend: Validaciones (usuario existe, entidad existe)
-   ↓
-6. Backend: ReactionRepository.AddReaction() → MongoDB ✅ PERSISTIDO
-   ↓
-7. Backend: Obtener owner (post.CreatedBy o comment.CreatedBy)
-   ↓
-8. Backend: Si owner != reaccionador:
-   ↓
-9. Backend: NotificationUsecase.CreateNotification()
-   ↓
-10. Backend: NotificationRepository.SaveNotification() → MongoDB ✅ PERSISTIDO
-   ↓
-11. Backend: NotificationManager.BroadcastToUser(owner_id)
-   ↓
-12. Backend: Si usuario está conectado → WebSocket envía notificación
-   ↓
-13. Frontend (Usuario B): useNotifications recibe mensaje
-   ↓
-14. Frontend (Usuario B): Actualiza estado, muestra toast, incrementa contador
+3. reactions.ts: addReaction() hace POST /v1/reactions
+   Payload:
+   {
+     user_id: 1,           // Usuario A
+     entity_type: "post",
+     entity_id: 123,       // Post #123
+     action: "like"
+   }
 ```
 
-### Reglas de Negocio
+#### Fase 2: Backend Recibe y Procesa Reacción
 
-- ✅ **Notificar solo si**: El usuario que reacciona NO es el dueño del contenido
-- ✅ **Consistencia**: La notificación se crea DESPUÉS de persistir la reacción exitosamente
-- ✅ **Persistencia**: Todas las notificaciones se guardan en MongoDB
-- ✅ **Tiempo Real**: Si el usuario está conectado, recibe la notificación inmediatamente
-- ✅ **Anonimato**: Las reacciones son anónimas, por lo que NO se envía el `user_id` del que reacciona
+```
+4. Router → ReactionHandler.AddReaction()
+   ↓
+5. ReactionHandler valida request y llama ReactionUsecase.AddReaction()
+   ↓
+6. ReactionUsecase.AddReaction():
+   a. Valida que el usuario existe
+   b. Valida que el post existe
+   c. Busca si ya existe una reacción del usuario para este post
+   d. Si existe → Actualiza reacción
+      Si no existe → Crea nueva reacción
+   e. ReactionRepository.AddReaction() → MongoDB ✅ PERSISTIDO
+   ↓
+7. ReactionUsecase obtiene el owner del post:
+   - PostRepository.Get() → post.CreatedBy = 2 (Usuario B)
+   ↓
+8. ReactionUsecase verifica:
+   - ownerUserID (2) != reaction.UserID (1) ✅
+   - notificationUsecase != nil ✅
+   ↓
+9. ReactionUsecase llama NotificationUsecase.CreateNotification()
+   Params:
+   {
+     NotificationType: "reaction",
+     EntityType: "post",
+     EntityID: 123,
+     PostID: 123,
+     OwnerUserID: 2  // Usuario B
+   }
+```
 
-## Endpoints
+#### Fase 3: Creación y Persistencia de Notificación
 
-### WebSocket
+```
+10. NotificationUsecase.CreateNotification():
+    a. Crea objeto Notification:
+       {
+         Type: "reaction",
+         EntityType: "post",
+         EntityID: 123,
+         PostID: 123,
+         UserID: 2,        // Usuario B (quien recibe)
+         Read: false,
+         CreatedAt: time.Now()
+       }
+    ↓
+11. NotificationRepository.SaveNotification() → MongoDB
+    - Collection: "notifications"
+    - Se genera ID automático (ObjectID)
+    - Notificación persistida ✅
+    ↓
+12. NotificationUsecase llama NotificationManager.BroadcastToUser(2, notification)
+```
 
-- `GET /v1/ws/spaces/:space_id?user_id={id}&username={name}` - Conexión WebSocket para chat
-- `GET /v1/ws/user-connection?user_id={id}` - Conexión WebSocket para estado de usuario
-- `GET /v1/ws/notifications?user_id={id}` - Conexión WebSocket para notificaciones
+#### Fase 4: Emisión WebSocket (Si Usuario B está conectado)
 
-### HTTP - Notificaciones
+```
+13. NotificationManager.BroadcastToUser():
+    a. Busca conexión en mapa: connections[2]
+    b. Si existe conexión:
+       - Crea NotificationMessageDTO:
+         {
+           type: "notification",
+           data: {
+             id: "...",
+             type: "reaction",
+             entity_type: "post",
+             entity_id: 123,
+             post_id: 123,
+             user_id: 2,
+             read: false,
+             created_at: "..."
+           },
+           timestamp: "..."
+         }
+       - Serializa a JSON
+       - conn.WriteMessage(websocket.TextMessage, messageBytes)
+       - Notificación enviada vía WebSocket ✅
+    c. Si NO existe conexión:
+       - Retorna nil (notificación ya está persistida, se puede recuperar después)
+```
 
-- `GET /v1/users/:user_id/notifications?limit={limit}&offset={offset}` - Obtener notificaciones
-- `GET /v1/users/:user_id/notifications/unread-count` - Obtener contador de no leídas
-- `PUT /v1/users/:user_id/notifications/:notification_id/read` - Marcar como leída
-- `PUT /v1/users/:user_id/notifications/read-all` - Marcar todas como leídas
+#### Fase 5: Frontend Usuario B Recibe Notificación
 
-## Resumen de Componentes
+```
+14. useNotifications hook (Usuario B):
+    a. WebSocket.onmessage recibe evento
+    b. Parsea JSON: NotificationMessage
+    c. Verifica si ya procesó esta notificación (Set de IDs)
+    d. Si no está procesada:
+       - Agrega a processedNotificationIds
+       - setNotifications(prev => [message.data, ...prev])
+       - Si !message.data.read:
+          * setUnreadCount(prev => prev + 1)
+          * setToastNotification(message.data)  // Muestra toast
+```
 
-### Backend
+#### Fase 6: Visualización en UI
 
-| Componente | Responsabilidad | Ubicación |
-|------------|----------------|-----------|
-| `EventsUsecase` | Orquesta lógica de eventos | `usecase/events/events_usecase.go` |
-| `HubManager` | Gestiona conexiones de chat | `usecase/events/hub_manager.go` |
-| `ClientManager` | Maneja conexión individual de chat | `usecase/events/client_manager.go` |
-| `UserConnectionManager` | Gestiona estados online/offline | `usecase/events/user_connection_manager.go` |
-| `NotificationManager` | Gestiona conexiones de notificaciones | `usecase/events/notification_manager.go` |
-| `NotificationUsecase` | Lógica de negocio de notificaciones | `usecase/notification/notification_usecase.go` |
-| `EventsHandler` | Handlers HTTP/WebSocket | `handlers/events/events.go` |
-| `NotificationHandler` | Handlers HTTP de notificaciones | `handlers/notification/` |
-| `EventsRepository` | Persistencia de mensajes de chat | `repositories/postgres/events/` |
-| `NotificationRepository` | Persistencia de notificaciones | `repositories/mongo/notification/` |
+```
+15. Notifications Component (Usuario B):
+    a. Recibe toastNotification del hook
+    b. NotificationToast muestra toast con mensaje:
+       "Alguien reaccionó a tu post"
+    c. Badge en icono de notificaciones se actualiza: unreadCount++
+    d. Si usuario abre dropdown:
+       - Muestra nueva notificación en la lista
+       - Indicador visual de "no leída"
+       - Timestamp de creación
+```
+
+#### Fase 7: Usuario B Interactúa con Notificación
+
+```
+16. Usuario B hace click en la notificación:
+    a. Notifications.handleNotificationClick():
+       - markAsRead(notification.id)
+       - Navega a /post/123
+    ↓
+17. useNotifications.markAsRead():
+    a. Optimistic update:
+       - setNotifications(prev => prev.map(...))
+       - setUnreadCount(prev => Math.max(0, prev - 1))
+    b. HTTP request: PUT /users/2/notifications/:id/read
+    ↓
+18. Backend: NotificationHandler.MarkAsRead()
+    a. NotificationUsecase.MarkAsRead()
+    b. NotificationRepository.MarkAsRead() → MongoDB
+    c. Actualiza read: true ✅
+```
+
+---
+
+## Diagrama de Secuencia Completo
+
+```mermaid
+sequenceDiagram
+    participant UA as Usuario A (Frontend)
+    participant FE_API as reactions.ts
+    participant RH as ReactionHandler
+    participant RU as ReactionUsecase
+    participant RR as ReactionRepository
+    participant PR as PostRepository
+    participant NU as NotificationUsecase
+    participant NR as NotificationRepository
+    participant NM as NotificationManager
+    participant WS as WebSocket
+    participant UB as Usuario B (Frontend)
+    participant Hook as useNotifications
+    participant UI as Notifications Component
+
+    UA->>FE_API: addReaction(postId, "like")
+    FE_API->>RH: POST /v1/reactions
+    RH->>RU: AddReaction()
+    
+    RU->>RU: Validar usuario y post
+    RU->>RR: AddReaction() → MongoDB
+    RR-->>RU: ✅ Reacción persistida
+    
+    RU->>PR: Get(postId)
+    PR-->>RU: post.CreatedBy = 2
+    
+    RU->>NU: CreateNotification(ownerUserID=2)
+    NU->>NU: Crear objeto Notification
+    NU->>NR: SaveNotification() → MongoDB
+    NR-->>NU: ✅ Notificación persistida
+    
+    NU->>NM: BroadcastToUser(2, notification)
+    NM->>NM: Buscar conexión[2]
+    
+    alt Usuario B conectado
+        NM->>WS: WriteMessage(notification)
+        WS->>UB: onmessage event
+        UB->>Hook: Procesar mensaje
+        Hook->>Hook: Agregar a notifications[]
+        Hook->>Hook: Incrementar unreadCount
+        Hook->>Hook: setToastNotification()
+        Hook->>UI: toastNotification prop
+        UI->>UI: Mostrar toast
+        UI->>UI: Actualizar badge
+    else Usuario B NO conectado
+        NM->>NM: Retornar (notificación ya persistida)
+    end
+    
+    Note over UA,UI: Usuario B puede recuperar notificaciones<br/>vía HTTP cuando se conecte
+```
+
+---
+
+## Flujo de Conexión WebSocket de Notificaciones
+
+### Inicialización (Usuario B hace login)
+
+```
+1. App se carga, usuario autenticado
+   ↓
+2. Notifications Component se monta
+   ↓
+3. useNotifications hook se inicializa
+   ↓
+4. useEffect carga notificaciones iniciales:
+   a. getNotifications(userId, 50, 0) → HTTP GET
+   b. getUnreadCount(userId) → HTTP GET
+   c. Procesa y agrega IDs a processedNotificationIds
+   d. setNotifications(initialNotifications)
+   e. setUnreadCount(initialUnreadCount)
+   ↓
+5. useEffect establece conexión WebSocket:
+   a. createNotificationWebSocket(userId)
+   b. URL: ws://localhost:8080/v1/ws/notifications?user_id=2
+   c. socket.onopen → connectionStatus = 'connected'
+   d. socket.onmessage → Procesa notificaciones en tiempo real
+   ↓
+6. Backend: EventsHandler.ConnectNotifications()
+   a. Valida user_id
+   b. EventsUsecase.HandleNotificationConnection()
+   c. NotificationManager.HandleConnection()
+   d. Upgrade HTTP → WebSocket
+   e. Registra conexión en mapa: connections[2] = conn
+   f. Inicia goroutine handleMessages() para ping/pong
+```
+
+### Mantenimiento de Conexión
+
+```
+7. NotificationManager.handleMessages():
+   a. Configura ping/pong handler
+   b. Ticker envía ping cada 54 segundos
+   c. Si no hay respuesta pong → cierra conexión
+   d. Si conexión se cierra → removeConnection(2)
+```
+
+### Reconexión Automática
+
+```
+8. Si conexión se pierde:
+   a. socket.onclose → connectionStatus = 'disconnected'
+   b. setTimeout(3000) → reconnect()
+   c. Intenta reconectar automáticamente
+```
+
+---
+
+## Modelo de Datos
+
+### Notification (Domain - Backend)
+
+```go
+type Notification struct {
+    ID         string          // ObjectID de MongoDB (hex)
+    Type       NotificationType // "reaction"
+    EntityType EntityType      // "post" | "comment"
+    EntityID   int             // ID del post o comment
+    PostID     *int            // ID del post (si EntityType es comment)
+    UserID     int             // Usuario que RECIBE la notificación
+    Read       bool            // Si fue leída
+    CreatedAt  time.Time       // Timestamp de creación
+}
+```
+
+### Notification (TypeScript - Frontend)
+
+```typescript
+interface Notification {
+  id: string;
+  type: 'reaction';
+  entity_type: 'post' | 'comment';
+  entity_id: number;
+  post_id?: number;
+  user_id: number;
+  read: boolean;
+  created_at: string;
+}
+```
+
+### NotificationMessage (WebSocket)
+
+```typescript
+interface NotificationMessage {
+  type: 'notification';
+  data: Notification;
+  timestamp: string;
+}
+```
+
+---
+
+## Endpoints y Rutas
+
+### HTTP Endpoints
+
+| Método | Ruta | Handler | Descripción |
+|--------|------|---------|-------------|
+| POST | `/v1/reactions` | ReactionHandler.AddReaction | Crear/actualizar reacción |
+| GET | `/v1/users/:user_id/notifications` | NotificationHandler.GetNotifications | Obtener notificaciones |
+| GET | `/v1/users/:user_id/notifications/unread-count` | NotificationHandler.GetUnreadCount | Contador de no leídas |
+| PUT | `/v1/users/:user_id/notifications/:notification_id/read` | NotificationHandler.MarkAsRead | Marcar como leída |
+| PUT | `/v1/users/:user_id/notifications/read-all` | NotificationHandler.MarkAllAsRead | Marcar todas como leídas |
+
+### WebSocket Endpoints
+
+| Ruta | Handler | Descripción |
+|------|---------|-------------|
+| `GET /v1/ws/notifications?user_id={id}` | EventsHandler.ConnectNotifications | Conexión WebSocket para notificaciones |
+
+---
+
+## Reglas de Negocio
+
+### Creación de Notificaciones
+
+1. ✅ **Solo notificar si**: `ownerUserID != reaction.UserID`
+   - No se notifica si el usuario reacciona a su propio contenido
+
+2. ✅ **Consistencia**: La notificación se crea DESPUÉS de persistir la reacción
+   - Si falla la persistencia de la reacción → NO se crea notificación
+   - Si falla la creación de notificación → Se loguea error pero NO falla la reacción
+
+3. ✅ **Persistencia primero**: Siempre se persiste en MongoDB antes de emitir WebSocket
+   - Si el usuario no está conectado, la notificación queda guardada
+   - Se puede recuperar vía HTTP cuando el usuario se conecte
+
+4. ✅ **Anonimato**: Las reacciones son anónimas
+   - La notificación NO incluye `user_id` del que reacciona
+   - Solo se incluye `user_id` del que recibe (owner)
+
+### Gestión de Conexiones WebSocket
+
+1. ✅ **Una conexión por usuario**: Si un usuario se reconecta, se cierra la conexión anterior
+2. ✅ **Límite de conexiones**: Máximo 50 conexiones simultáneas (configurable)
+3. ✅ **Ping/Pong**: Mantiene conexiones vivas, cierra conexiones muertas
+4. ✅ **Graceful degradation**: Si falla el WebSocket, la notificación ya está persistida
 
 ### Frontend
 
-| Componente | Responsabilidad | Ubicación |
-|------------|----------------|-----------|
-| `useUserConnection` | Hook para estado de usuario | `hooks/useUserConnection.ts` |
-| `useWebSocket` | Hook para chat | `hooks/useWebSocket.ts` |
-| `useNotifications` | Hook para notificaciones | `hooks/useNotifications.ts` |
-| `createUserConnectionWebSocket` | Factory para UserConnection WS | `api/websocket.ts` |
-| `createChatWebSocket` | Factory para Chat WS | `api/websocket.ts` |
-| `createNotificationWebSocket` | Factory para Notifications WS | `api/websocket.ts` |
-| `Notifications` | Componente de notificaciones | `components/Notifications/Notifications.tsx` |
-| `Topbar` | Barra superior con estado | `components/Topbar/Topbar.tsx` |
+1. ✅ **Prevención de duplicados**: Usa Set de IDs procesados
+2. ✅ **Optimistic updates**: Actualiza UI antes de confirmar con backend
+3. ✅ **Reconexión automática**: Intenta reconectar cada 3 segundos si se pierde conexión
+4. ✅ **Carga inicial**: Carga notificaciones vía HTTP antes de conectar WebSocket
 
-## Consideraciones de Escalabilidad
+---
 
-### Limitaciones Actuales
+## Consideraciones Técnicas
 
-- **Conexiones**: Máximo 50 conexiones simultáneas por tipo de WebSocket (configurable)
-- **Mensajes**: Máximo 512 bytes por mensaje
-- **Notificaciones**: Sin límite de notificaciones por usuario (evaluar en el futuro)
+### Thread Safety (Backend)
 
-### Mejoras Futuras
+- `NotificationManager` usa `sync.RWMutex` para acceso concurrente seguro
+- El mapa `connections` está protegido por mutex
+- Las operaciones de lectura usan `RLock()` (múltiples lectores)
+- Las operaciones de escritura usan `Lock()` (un solo escritor)
 
-1. **Redis Pub/Sub**: Para múltiples instancias del servidor
-2. **Queue System**: Para procesar notificaciones de forma asíncrona
-3. **Batching**: Agrupar múltiples notificaciones del mismo tipo
-4. **Filtros**: Permitir a usuarios configurar qué notificaciones recibir
-5. **Push Notifications**: Para usuarios no conectados (FCM, APNS)
+### Manejo de Errores
+
+- **Persistencia de reacción falla**: Retorna error, no se crea notificación
+- **Persistencia de notificación falla**: Se loguea error, pero la reacción ya está guardada
+- **WebSocket falla**: Se loguea error, pero la notificación ya está persistida
+- **Frontend recibe error**: Muestra mensaje, pero mantiene estado local
+
+### Performance
+
+- **Carga inicial**: Limita a 50 notificaciones (configurable)
+- **Paginación**: Soporta limit/offset para cargar más notificaciones
+- **Índices MongoDB**: Recomendado indexar por `user_id`, `read`, `created_at`
+- **WebSocket**: Solo envía si el usuario está conectado (no broadcast masivo)
+
+---
+
+## Flujos Alternativos
+
+### Usuario B NO está conectado cuando llega la notificación
+
+```
+1. Reacción se persiste ✅
+2. Notificación se persiste ✅
+3. NotificationManager.BroadcastToUser() → No encuentra conexión
+4. Retorna nil (notificación ya está guardada)
+5. Cuando Usuario B se conecta:
+   a. Carga notificaciones iniciales vía HTTP
+   b. Ve la notificación en la lista
+   c. Se conecta a WebSocket para futuras notificaciones
+```
+
+### Usuario B reacciona a su propio post
+
+```
+1. Reacción se persiste ✅
+2. ReactionUsecase verifica: ownerUserID == reaction.UserID
+3. NO llama NotificationUsecase.CreateNotification()
+4. No se crea notificación
+```
+
+### Múltiples reacciones al mismo post
+
+```
+1. Usuario A reacciona → Notificación creada para Usuario B ✅
+2. Usuario C reacciona → Notificación creada para Usuario B ✅
+3. Usuario B recibe 2 notificaciones separadas
+4. Cada notificación tiene su propio ID y timestamp
+```
+
+---
+
+## Resumen de Componentes por Capa
+
+### Backend
+
+| Capa | Componente | Responsabilidad |
+|------|-----------|----------------|
+| **Entrypoint** | ReactionHandler | Recibe requests HTTP de reacciones |
+| **Entrypoint** | EventsHandler | Maneja conexiones WebSocket |
+| **Entrypoint** | NotificationHandler | Recibe requests HTTP de notificaciones |
+| **Usecase** | ReactionUsecase | Lógica de negocio de reacciones |
+| **Usecase** | NotificationUsecase | Lógica de negocio de notificaciones |
+| **Usecase** | NotificationManager | Gestión de conexiones WebSocket |
+| **Repository** | ReactionRepository | Persistencia de reacciones (MongoDB) |
+| **Repository** | NotificationRepository | Persistencia de notificaciones (MongoDB) |
+| **Repository** | PostRepository | Validación de posts |
+| **Repository** | CommentRepository | Validación de comentarios |
+
+### Frontend
+
+| Capa | Componente | Responsabilidad |
+|------|-----------|----------------|
+| **Hook** | useNotifications | Estado y lógica de notificaciones |
+| **Component** | Notifications | UI de lista de notificaciones |
+| **Component** | NotificationToast | UI de toast de notificación |
+| **API** | notifications.ts | Funciones HTTP para notificaciones |
+| **API** | reactions.ts | Funciones HTTP para reacciones |
+| **API** | websocket.ts | Factory para WebSocket |
+
+---
+
+## Conclusión
+
+El sistema de notificaciones implementa un flujo robusto que garantiza:
+
+1. ✅ **Consistencia**: Las notificaciones se persisten antes de emitirse
+2. ✅ **Tiempo Real**: Si el usuario está conectado, recibe notificaciones instantáneamente
+3. ✅ **Resiliencia**: Si el usuario no está conectado, puede recuperar notificaciones después
+4. ✅ **Performance**: Usa WebSocket solo cuando es necesario, HTTP para carga inicial
+5. ✅ **UX**: Optimistic updates y prevención de duplicados mejoran la experiencia
+
+El diseño permite escalar fácilmente agregando nuevos tipos de notificaciones (comentarios, menciones, etc.) sin modificar la arquitectura base.
 
